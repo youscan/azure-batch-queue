@@ -128,6 +128,6 @@ Samples/                      # Example applications
 The `.github/workflows/workflow.yml` workflow:
 - Runs on push and pull requests
 - Starts Azurite service container for tests
-- Builds with .NET 9
+- Targets net9.0
 - Creates NuGet packages on version tags (format: `v1.0.0`)
 - Publishes to NuGet.org and creates GitHub releases

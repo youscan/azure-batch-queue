@@ -1,6 +1,6 @@
-using AzureMessageQueue;
 using System.IO.Compression;
 using System.Text;
+using AzureMessageQueue;
 
 using Microsoft.IO;
 

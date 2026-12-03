@@ -1,4 +1,3 @@
-using AzureMessageQueue;
 using System.Text.Json;
 using Azure;
 using Azure.Storage.Blobs;
@@ -6,6 +5,7 @@ using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
 using AzureBatchQueue.JsonNet;
 using AzureBatchQueue.Tests.Serializers;
+using AzureMessageQueue;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;

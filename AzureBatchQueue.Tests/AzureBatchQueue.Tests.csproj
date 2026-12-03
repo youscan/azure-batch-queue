@@ -19,7 +19,6 @@
     <ItemGroup>
       <ProjectReference Include="..\AzureBatchQueue.JsonNet\AzureBatchQueue.JsonNet.csproj" />
       <ProjectReference Include="..\AzureBatchQueue\AzureBatchQueue.csproj" />
-      <ProjectReference Include="..\AzureMessageQueue\AzureMessageQueue.csproj" />
     </ItemGroup>
 
 </Project>

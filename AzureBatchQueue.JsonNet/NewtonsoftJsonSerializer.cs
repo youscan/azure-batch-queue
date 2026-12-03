@@ -1,5 +1,5 @@
-using AzureMessageQueue;
 using System.Text;
+using AzureMessageQueue;
 
 using Newtonsoft.Json;
 
