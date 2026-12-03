@@ -6,7 +6,7 @@ using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace AzureBatchQueue;
+namespace AzureMessageQueue;
 
 public class MessageQueue<T>
 {

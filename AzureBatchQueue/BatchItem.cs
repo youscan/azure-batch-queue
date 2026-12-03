@@ -1,3 +1,4 @@
+using AzureMessageQueue;
 namespace AzureBatchQueue;
 
 public class BatchItem<T>

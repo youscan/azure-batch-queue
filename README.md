@@ -14,6 +14,11 @@ If you prefer Newtonsoft.Json serialization instead of default System.Text.Json,
 dotnet add package AzureBatchQueue.JsonNet
 ```
 
+`AzureBatchQueue` is built on the [AzureMessageQueue](https://www.nuget.org/packages/AzureMessageQueue) package, which is installed with it. If you need the single-message queue (`MessageQueue<T>`) without batching, install it on its own:
+```
+dotnet add package AzureMessageQueue
+```
+
 ## Purpose
 Processing one message involves three billed operations: write, read, and complete.
 

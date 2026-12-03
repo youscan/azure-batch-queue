@@ -1,3 +1,4 @@
+using AzureMessageQueue;
 using System.Collections.Concurrent;
 using AzureBatchQueue.Exceptions;
 using Microsoft.Extensions.Logging;

@@ -1,6 +1,6 @@
 using Microsoft.IO;
 
-namespace AzureBatchQueue;
+namespace AzureMessageQueue;
 
 public static class MemoryStreamManager
 {

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Azure Batch Queue is a .NET 8 library that optimizes Azure Queue operations by batching multiple items into single messages, reducing costs and operations. The library wraps Azure Storage Queues and provides automatic message batching, large message offloading to Blob storage, and poison message handling with quarantine queues.
+Azure Batch Queue is a .NET 9 library that optimizes Azure Queue operations by batching multiple items into single messages, reducing costs and operations. The library wraps Azure Storage Queues and provides automatic message batching, large message offloading to Blob storage, and poison message handling with quarantine queues.
 
 ## Build & Test Commands
 
@@ -42,6 +42,7 @@ make pack
 
 # Or manually:
 dotnet pack --configuration Release --include-symbols --include-source -p:SymbolPackageFormat=snupkg -p:PackageVersion=1.0.0 -o out/ AzureBatchQueue/
+dotnet pack --configuration Release --include-symbols --include-source -p:SymbolPackageFormat=snupkg -p:PackageVersion=1.0.0 -o out/ AzureMessageQueue/
 ```
 
 ## Architecture
@@ -54,7 +55,7 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 - Returns `BatchItem<T>[]` which allows individual item completion/failure
 - Handles quarantine operations and queue initialization
 
-**MessageQueue<T>** (`MessageQueue.cs`)
+**MessageQueue<T>** (`AzureMessageQueue/MessageQueue.cs`, package `AzureMessageQueue`)
 - Low-level queue abstraction over Azure Storage Queues
 - Implements message serialization with automatic blob offloading for large messages (>48KB)
 - Creates separate quarantine queues (`{queueName}-quarantine`) and blob containers (`overflow-{queueName}`)
@@ -95,13 +96,17 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 ## Project Structure
 
 ```
-AzureBatchQueue/              # Main library (targets net8.0)
-├── BatchQueue.cs             # Primary public API
+AzureMessageQueue/            # Single-message queue package (targets net9.0), no batch types
 ├── MessageQueue.cs           # Low-level queue operations
+├── Serializer.cs             # Serialization interfaces
+├── MemoryStreamManager.cs    # RecyclableMemoryStream pool
+└── QueueLog.cs               # Logging for MessageQueue
+
+AzureBatchQueue/              # Batch library (targets net9.0), references AzureMessageQueue
+├── BatchQueue.cs             # Primary public API
 ├── BatchItem.cs              # Individual item wrapper
 ├── TimerBatch.cs             # Batch lifecycle management
-├── Serializer.cs             # Serialization interfaces
-└── MemoryStreamManager.cs    # RecyclableMemoryStream pool
+└── QueueLog.cs               # Logging for batches
 
 AzureBatchQueue.JsonNet/      # Newtonsoft.Json serialization support
 AzureBatchQueue.Tests/        # NUnit tests (requires Azurite)
@@ -123,6 +128,6 @@ Samples/                      # Example applications
 The `.github/workflows/workflow.yml` workflow:
 - Runs on push and pull requests
 - Starts Azurite service container for tests
-- Builds with .NET 8
+- Builds with .NET 9
 - Creates NuGet packages on version tags (format: `v1.0.0`)
 - Publishes to NuGet.org and creates GitHub releases
