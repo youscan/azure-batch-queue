@@ -75,6 +75,27 @@ Message processing can fail due to various reasons, such as external service dow
 ![image](https://github.com/youscan/azure-batch-queue/assets/88326445/3080814d-b8a8-40c7-bb3e-100a6e429110)
 
 
+### Configuring conventions
+
+`MessageQueue<T>` stores quarantined and oversized messages by convention: `{queue}-quarantine`, `overflow-{queue}`, a 48 KB inline limit, 5 dequeues before quarantine, Base64 encoding and System.Text.Json. Each of these is an option, and `MessageQueueOptions<T>.Default` holds today's values. Customise with `with`:
+
+```csharp
+var options = MessageQueueOptions<Foo>.Default with
+{
+    Quarantine = QuarantineOptions.Default with
+    {
+        QueueName = queue => $"quarantine-{queue}",
+        MaxDequeueCount = 3,
+    },
+    Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = 49_149 },
+};
+
+var queue = new MessageQueue<Foo>(connectionString, "foo", options);
+var batchQueue = new BatchQueue<Foo>(connectionString, "foo", MessageQueueOptions<Foo[]>.Default);
+```
+
+To change what is stored, implement `IQuarantineFormat` (wrap the original message on its way into the quarantine queue and unwrap it on the way out) or `IOverflowFormat` (blob naming and the pointer that replaces the offloaded message).
+
 ## How to run samples and tests locally
 ### Prepare the Queue storage
 All tests and samples use the Azurite emulator for local Azure Storage development.

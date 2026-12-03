@@ -57,9 +57,10 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 
 **MessageQueue<T>** (`AzureMessageQueue/MessageQueue.cs`, package `AzureMessageQueue`)
 - Low-level queue abstraction over Azure Storage Queues
-- Implements message serialization with automatic blob offloading for large messages (>48KB)
-- Creates separate quarantine queues (`{queueName}-quarantine`) and blob containers (`overflow-{queueName}`)
-- Moves messages to quarantine after exceeding `maxDequeueCount` (default: 5)
+- Implements message serialization with automatic blob offloading for large messages (default threshold 48KB)
+- Creates separate quarantine queues and blob containers; by default `{queueName}-quarantine` and `overflow-{queueName}`
+- Moves messages to quarantine after exceeding `MaxDequeueCount` (default: 5)
+- Storage conventions (names, threshold, overflow pointer, quarantine envelope, encoding, serializer) come from `MessageQueueOptions<T>` (`OverflowOptions`, `QuarantineOptions`, `IOverflowFormat`, `IQuarantineFormat`); `MessageQueueOptions<T>.Default` is today's behaviour, customise with `Default with { ... }`
 
 **TimerBatch<T>** (`TimerBatch.cs`)
 - Internal component managing batch lifecycle
@@ -82,9 +83,8 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 - Visibility timeout timer ensures partial progress is saved even if process crashes
 
 **Blob Offloading**
-- Messages exceeding 48KB are automatically offloaded to blob storage
-- Only a `BlobRef` (containing blob name) is sent through queue
-- Message includes `BlobRef` metadata in payload envelope
+- Messages exceeding `OverflowOptions.MaxInlineMessageBytes` (default 48KB) are automatically offloaded to blob storage
+- Only a pointer to the blob is sent through the queue; its shape and the blob naming come from `IOverflowFormat` (default `BlobNameOverflowFormat`: `{"__MSQ_QUEUE_BLOBNAME__": "<name>"}`)
 - Blob cleanup happens on message deletion or when message shrinks below threshold
 
 **Serialization**
@@ -98,6 +98,11 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 ```
 AzureMessageQueue/            # Single-message queue package (targets net9.0), no batch types
 ├── MessageQueue.cs           # Low-level queue operations
+├── MessageQueueOptions.cs    # Options root and defaults
+├── OverflowOptions.cs        # Overflow settings and IOverflowFormat
+├── QuarantineOptions.cs      # Quarantine settings and IQuarantineFormat
+├── BlobNameOverflowFormat.cs # Default overflow pointer
+├── RawQuarantineFormat.cs    # Default quarantine format (identity)
 ├── Serializer.cs             # Serialization interfaces
 ├── MemoryStreamManager.cs    # RecyclableMemoryStream pool
 └── QueueLog.cs               # Logging for MessageQueue
