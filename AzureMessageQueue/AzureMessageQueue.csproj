@@ -13,10 +13,6 @@
       <PackageReference Include="Microsoft.IO.RecyclableMemoryStream" Version="3.0.0" />
     </ItemGroup>
 
-  <ItemGroup>
-    <InternalsVisibleTo Include="AzureBatchQueue.Tests" />
-  </ItemGroup>
-
   <PropertyGroup>
     <PackageId>AzureMessageQueue</PackageId>
     <Version>1.0.1</Version>
