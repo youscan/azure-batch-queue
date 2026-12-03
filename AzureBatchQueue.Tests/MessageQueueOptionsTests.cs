@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Diagnostics.CodeAnalysis;
+using Azure.Core;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
 using AzureMessageQueue;
@@ -29,30 +31,46 @@ public class MessageQueueOptionsTests
     [Test]
     public void Default_transport_matches_Azure_SDK_retry_defaults()
     {
-        var sdk = new QueueClientOptions().Retry;
         var transport = TransportOptions.Default;
 
-        transport.NetworkTimeout.Should().Be(sdk.NetworkTimeout);
-        transport.MaxRetries.Should().Be(sdk.MaxRetries);
-        transport.RetryDelay.Should().Be(sdk.Delay);
-        transport.MaxRetryDelay.Should().Be(sdk.MaxDelay);
-        transport.RetryMode.Should().Be(sdk.Mode);
+        AssertRetry(new QueueClientOptions(), transport);
+        AssertRetry(new BlobClientOptions(), transport);
     }
 
     [Test]
-    public async Task Custom_transport_keeps_queue_working()
+    public void Apply_sets_retry_options_on_queue_and_blob_client_options()
     {
-        var name = QueueName();
+        var transport = new TransportOptions
+        {
+            NetworkTimeout = TimeSpan.FromSeconds(7),
+            MaxRetries = 2,
+            RetryDelay = TimeSpan.FromMilliseconds(250),
+            MaxRetryDelay = TimeSpan.FromSeconds(9),
+            RetryMode = RetryMode.Fixed,
+        };
+
+        AssertRetry(transport.Apply(new QueueClientOptions()), transport);
+        AssertRetry(transport.Apply(new BlobClientOptions()), transport);
+    }
+
+    [TestCase(10)]
+    [TestCase(70 * 1024)]
+    public async Task Send_to_unreachable_endpoint_fails_fast_when_transport_disables_retries(int messageLength)
+    {
+        const string unreachable = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
+            "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
+            "QueueEndpoint=http://127.0.0.1:1/devstoreaccount1;BlobEndpoint=http://127.0.0.1:1/devstoreaccount1;";
         var options = MessageQueueOptions<string>.Default with
         {
-            Transport = TransportOptions.Default with { NetworkTimeout = TimeSpan.FromSeconds(5), MaxRetries = 1 },
+            Transport = TransportOptions.Default with { MaxRetries = 0, NetworkTimeout = TimeSpan.FromMilliseconds(500) },
         };
-        var queue = await Create(name, options);
+        var queue = new MessageQueue<string>(unreachable, QueueName(), options);
 
-        await queue.Send("hello");
-        var received = await queue.Receive();
+        var stopwatch = Stopwatch.StartNew();
+        var send = () => queue.Send(new string('*', messageLength));
+        await send.Should().ThrowAsync<Exception>();
 
-        received.Select(x => x.Item).Should().Equal("hello");
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
     }
 
     [Test]
@@ -441,6 +459,16 @@ public class MessageQueueOptionsTests
             },
             Quarantine = QuarantineOptions.Default with { MaxDequeueCount = maxDequeueCount, Format = new EnvelopeQuarantineFormat() },
         };
+
+    static void AssertRetry(ClientOptions clientOptions, TransportOptions transport)
+    {
+        var retry = clientOptions.Retry;
+        retry.NetworkTimeout.Should().Be(transport.NetworkTimeout);
+        retry.MaxRetries.Should().Be(transport.MaxRetries);
+        retry.Delay.Should().Be(transport.RetryDelay);
+        retry.MaxDelay.Should().Be(transport.MaxRetryDelay);
+        retry.Mode.Should().Be(transport.RetryMode);
+    }
 
     static QuarantineOptions CustomNamedQuarantine(int maxDequeueCount) =>
         QuarantineOptions.Default with { QueueName = q => $"quarantine-{q}", MaxDequeueCount = maxDequeueCount };
