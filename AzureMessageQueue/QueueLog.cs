@@ -67,4 +67,7 @@ internal static partial class QueueLog
 
     [LoggerMessage(1115, LogLevel.Debug, "Downloaded blob {BlobName} for message {MessageId} from queue {QueueName}; ETag {ETag}, Azure request {RequestId}")]
     public static partial void BlobDownloaded(this ILogger logger, string blobName, string messageId, string queueName, string eTag, string? requestId);
+
+    [LoggerMessage(1116, LogLevel.Error, "Failed to unwrap quarantined message {MessageId} in queue {QueueName}; leaving it in quarantine")]
+    public static partial void QuarantineUnwrapFailed(this ILogger logger, string messageId, string queueName, Exception exception);
 }

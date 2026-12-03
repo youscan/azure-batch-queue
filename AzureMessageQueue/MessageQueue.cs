@@ -103,7 +103,9 @@ public class MessageQueue<T>
         if (!r.HasValue)
             return Array.Empty<QueueMessage<T>>();
 
-        LogReceivedMessages(queue, r.Value);
+        foreach (var message in r.Value)
+            LogReceived(queue, message, message.Body);
+
         var quarantineMessages = r.Value.Where(x => x.DequeueCount > options.Quarantine.MaxDequeueCount).ToList();
         var validMessages = r.Value.Except(quarantineMessages);
 
@@ -122,7 +124,6 @@ public class MessageQueue<T>
         if (!r.HasValue)
             return Array.Empty<QueueMessage<T>>();
 
-        LogReceivedMessages(quarantineQueue, r.Value, fromQuarantine: true);
         var queueMessages = await Task.WhenAll(r.Value.Select(x => ToQueueMessage(x, ct, fromQuarantine: true)));
 
         return queueMessages.Where(x => x != null).ToArray()!;
@@ -205,10 +206,13 @@ public class MessageQueue<T>
             if (!response.HasValue || response.Value.Length == 0)
                 return;
 
-            LogReceivedMessages(quarantineQueue, response.Value, fromQuarantine: true);
             foreach (var msg in response.Value)
             {
-                var body = options.Quarantine.Format.Unwrap(msg.Body);
+                var body = TryUnwrap(msg);
+                if (body == null)
+                    continue;
+
+                LogReceived(quarantineQueue, msg, body);
                 options.Overflow.Format.TryReadPointer(body, out var blobName);
                 await SendPayload(queue, body, blobName, ct, TimeSpan.Zero);
                 await DeleteQueueMessage(quarantineQueue, new MessageId(msg.MessageId, msg.PopReceipt, blobName), ct);
@@ -224,9 +228,18 @@ public class MessageQueue<T>
 
     async Task<QueueMessage<T>?> ToQueueMessage(QueueMessage m, CancellationToken ct, bool fromQuarantine = false)
     {
-        var payload = fromQuarantine ? options.Quarantine.Format.Unwrap(m.Body) : m.Body;
-        string? blobName = null;
-        if (options.Overflow.Format.TryReadPointer(payload, out blobName))
+        var payload = m.Body;
+        if (fromQuarantine)
+        {
+            var unwrapped = TryUnwrap(m);
+            if (unwrapped == null)
+                return null;
+
+            payload = unwrapped;
+            LogReceived(quarantineQueue, m, payload);
+        }
+
+        if (options.Overflow.Format.TryReadPointer(payload, out var blobName))
         {
             try
             {
@@ -305,28 +318,26 @@ public class MessageQueue<T>
         logger.BlobDeleted(id.BlobName!, id.Id, queue.Name, deleted.Value, deleted.GetRawResponse()?.Headers.RequestId);
     }
 
-    void LogReceivedMessages(QueueClient source, QueueMessage[] messages, bool fromQuarantine = false)
+    BinaryData? TryUnwrap(QueueMessage message)
+    {
+        try
+        {
+            return options.Quarantine.Format.Unwrap(message.Body);
+        }
+        catch (Exception ex)
+        {
+            logger.QuarantineUnwrapFailed(message.MessageId, quarantineQueue.Name, ex);
+            return null;
+        }
+    }
+
+    void LogReceived(QueueClient source, QueueMessage message, BinaryData body)
     {
         if (!logger.IsEnabled(LogLevel.Debug))
             return;
 
-        foreach (var message in messages)
-        {
-            var body = message.Body;
-            if (fromQuarantine)
-            {
-                try
-                {
-                    body = options.Quarantine.Format.Unwrap(body);
-                }
-                catch
-                {
-                }
-            }
-
-            options.Overflow.Format.TryReadPointer(body, out var blobName);
-            logger.MessageReceived(message.MessageId, source.Name, blobName, message.DequeueCount);
-        }
+        options.Overflow.Format.TryReadPointer(body, out var blobName);
+        logger.MessageReceived(message.MessageId, source.Name, blobName, message.DequeueCount);
     }
 
     public async Task Init() => await Task.WhenAll(queue.CreateIfNotExistsAsync(), quarantineQueue.CreateIfNotExistsAsync(), container.CreateIfNotExistsAsync());
