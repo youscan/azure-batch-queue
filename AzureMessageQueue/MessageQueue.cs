@@ -146,7 +146,8 @@ public class MessageQueue<T>
                 messageBody = queueMessage.Body;
             }
 
-            await SendPayload(quarantineQueue, options.Quarantine.Format.Wrap(messageBody, queue.Name), quarantineBlobName, ct);
+            var wrapped = await WrapForQuarantine(messageBody, quarantineBlobName, ct);
+            await SendPayload(quarantineQueue, wrapped.Data, wrapped.BlobName, ct);
 
             var messageId = new MessageId(queueMessage.MessageId, queueMessage.PopReceipt, blobName);
             await DeleteMessage(messageId, ct);
@@ -218,7 +219,23 @@ public class MessageQueue<T>
     public async Task QuarantineData(T item, CancellationToken ct)
     {
         var payload = await SerializeAndOffloadIfBig(item, ct: ct);
-        await SendPayload(quarantineQueue, options.Quarantine.Format.Wrap(payload.Data, queue.Name), payload.BlobName, ct);
+        var wrapped = await WrapForQuarantine(payload.Data, payload.BlobName, ct);
+        await SendPayload(quarantineQueue, wrapped.Data, wrapped.BlobName, ct);
+    }
+
+    async Task<Payload> WrapForQuarantine(BinaryData body, string? blobName, CancellationToken ct)
+    {
+        var wrapped = options.Quarantine.Format.Wrap(body, queue.Name);
+        if (blobName != null || options.FitsInQueueMessage(wrapped))
+            return new Payload(wrapped, blobName != null, blobName);
+
+        var newBlobName = options.Overflow.Format.NewBlobName();
+        logger.UploadingBlob(newBlobName, queue.Name, body.ToMemory().Length);
+        var uploaded = await container.GetBlobClient(newBlobName).UploadAsync(body, overwrite: true, ct);
+        logger.BlobUploaded(newBlobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
+
+        var pointer = OffloadedToBlob(newBlobName);
+        return pointer with { Data = options.Quarantine.Format.Wrap(pointer.Data, queue.Name) };
     }
 
     async Task<QueueMessage<T>?> ToQueueMessage(QueueMessage m, CancellationToken ct, bool fromQuarantine = false)

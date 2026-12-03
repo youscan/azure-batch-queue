@@ -6,7 +6,8 @@ namespace AzureMessageQueue;
 static class MessageQueueOptionsExtensions
 {
     const int MaxInlineBytesForBase64 = 48 * 1024;
-    const int MaxInlineBytesRaw = 64 * 1024;
+    const int MaxQueueMessageBytes = 64 * 1024;
+    const int MaxInlineBytesRaw = MaxQueueMessageBytes;
 
     internal static MessageQueueOptions<T> Validate<T>(this MessageQueueOptions<T> options)
     {
@@ -17,6 +18,13 @@ static class MessageQueueOptionsExtensions
                 $"MaxInlineMessageBytes must be between 1 and {limit} for {options.MessageEncoding} message encoding.");
 
         return options;
+    }
+
+    internal static bool FitsInQueueMessage<T>(this MessageQueueOptions<T> options, BinaryData data)
+    {
+        var length = data.ToMemory().Length;
+        var encoded = options.MessageEncoding == QueueMessageEncoding.Base64 ? 4L * ((length + 2) / 3) : length;
+        return encoded <= MaxQueueMessageBytes;
     }
 
     internal static QueueClient MainQueueClient<T>(this MessageQueueOptions<T> options, string connectionString, string queueName) =>
