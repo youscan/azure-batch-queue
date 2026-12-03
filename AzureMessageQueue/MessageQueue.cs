@@ -12,6 +12,8 @@ public class MessageQueue<T>
     ILogger logger;
     readonly MessageQueueOptions<T> options;
     const int MaxMessagesReceive = 32;
+    const int MaxInlineBytesForBase64 = 48 * 1024;
+    const int MaxInlineBytesRaw = 64 * 1024;
 
     readonly QueueClient queue;
     readonly QueueClient quarantineQueue;
@@ -22,6 +24,7 @@ public class MessageQueue<T>
         ILogger? logger = null)
     {
         this.options = options ?? MessageQueueOptions<T>.Default;
+        ValidateOverflowThreshold(this.options);
         var clientOptions = this.options.Transport.Apply(new QueueClientOptions());
         clientOptions.MessageEncoding = this.options.MessageEncoding;
         queue = new QueueClient(connectionString, queueName, clientOptions);
@@ -37,6 +40,15 @@ public class MessageQueue<T>
         ILogger? logger = null)
         : this(connectionString, queueName, LegacyOptions(maxDequeueCount, serializer), logger)
     {
+    }
+
+    static void ValidateOverflowThreshold(MessageQueueOptions<T> options)
+    {
+        var limit = options.MessageEncoding == QueueMessageEncoding.Base64 ? MaxInlineBytesForBase64 : MaxInlineBytesRaw;
+        var max = options.Overflow.MaxInlineMessageBytes;
+        if (max < 1 || max > limit)
+            throw new ArgumentOutOfRangeException(nameof(options), max,
+                $"MaxInlineMessageBytes must be between 1 and {limit} for {options.MessageEncoding} message encoding.");
     }
 
     static MessageQueueOptions<T> LegacyOptions(int maxDequeueCount, IMessageQueueSerializer<T>? serializer) =>

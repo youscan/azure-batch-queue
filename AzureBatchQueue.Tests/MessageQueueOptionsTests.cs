@@ -321,6 +321,40 @@ public class MessageQueueOptionsTests
         (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeTrue();
     }
 
+    [TestCase(QueueMessageEncoding.Base64, 0)]
+    [TestCase(QueueMessageEncoding.Base64, -1)]
+    [TestCase(QueueMessageEncoding.Base64, 49153)]
+    [TestCase(QueueMessageEncoding.None, 0)]
+    [TestCase(QueueMessageEncoding.None, 65537)]
+    public void Constructor_rejects_MaxInlineMessageBytes_outside_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes)
+    {
+        var options = MessageQueueOptions<string>.Default with
+        {
+            MessageEncoding = encoding,
+            Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = maxInlineBytes },
+        };
+
+        var create = () => new MessageQueue<string>(Connection, QueueName(), options);
+
+        create.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("options");
+    }
+
+    [TestCase(QueueMessageEncoding.Base64, 1)]
+    [TestCase(QueueMessageEncoding.Base64, 49152)]
+    [TestCase(QueueMessageEncoding.None, 65536)]
+    public void Constructor_accepts_MaxInlineMessageBytes_up_to_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes)
+    {
+        var options = MessageQueueOptions<string>.Default with
+        {
+            MessageEncoding = encoding,
+            Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = maxInlineBytes },
+        };
+
+        var create = () => new MessageQueue<string>(Connection, QueueName(), options);
+
+        create.Should().NotThrow();
+    }
+
     [Test]
     public async Task Legacy_constructor_maps_max_dequeue_count_onto_options()
     {
