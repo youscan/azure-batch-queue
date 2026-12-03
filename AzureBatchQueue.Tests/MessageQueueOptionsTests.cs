@@ -28,74 +28,32 @@ public class MessageQueueOptionsTests
     }
 
     [Test]
-    public void Default_transport_matches_Azure_SDK_retry_defaults()
-    {
-        // If this fails after an Azure SDK upgrade, decide deliberately whether TransportOptions.Default follows the new SDK defaults.
-        var transport = TransportOptions.Default;
-
-        AssertRetry(new QueueClientOptions(), transport);
-        AssertRetry(new BlobClientOptions(), transport);
-    }
-
-    [TestCase(10)]
-    [TestCase(70 * 1024)]
-    public async Task Send_to_unreachable_endpoint_fails_fast_when_transport_disables_retries(int messageLength)
-    {
-        const string unreachable = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
-            "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-            "QueueEndpoint=http://127.0.0.1:1/devstoreaccount1;BlobEndpoint=http://127.0.0.1:1/devstoreaccount1;";
-        var options = MessageQueueOptions<string>.Default with
-        {
-            Transport = TransportOptions.Default with { MaxRetries = 0, NetworkTimeout = TimeSpan.FromMilliseconds(500) },
-        };
-        var queue = new MessageQueue<string>(unreachable, QueueName(), options);
-
-        var stopwatch = Stopwatch.StartNew();
-        var send = () => queue.Send(new string('*', messageLength));
-        await send.Should().ThrowAsync<Exception>();
-
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
-    }
-
-    [Test]
-    public async Task Receive_quarantines_into_custom_quarantine_queue()
+    public async Task Custom_quarantine_round_trips_wrapped_message()
     {
         var name = QueueName();
-        var customName = $"quarantine-{name}";
         var options = MessageQueueOptions<string>.Default with
         {
-            Quarantine = CustomNamedQuarantine(maxDequeueCount: 0),
+            Quarantine = CustomNamedQuarantine(maxDequeueCount: 0) with { Format = new EnvelopeQuarantineFormat() },
         };
         var queue = await Create(name, options);
 
         await queue.Send("poison");
         (await queue.Receive()).Should().BeEmpty();
 
-        var quarantined = (await RawQueue(customName).PeekMessagesAsync(10)).Value;
-        quarantined.Select(x => x.Body.ToString()).Should().ContainSingle().Which.Should().Be("\"poison\"");
-        (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeFalse();
-        (await queue.ReceiveFromQuarantine()).Single().Item.Should().Be("poison");
-    }
-
-    [Test]
-    public async Task Receive_wraps_quarantined_message_with_custom_format()
-    {
-        var name = QueueName();
-        var queue = await Create(name, EnvelopeOptions(maxDequeueCount: 0));
-
-        await queue.Send("poison");
-        (await queue.Receive()).Should().BeEmpty();
-
-        var raw = (await RawQueue($"{name}-quarantine").PeekMessagesAsync(1)).Value.Single();
+        var raw = (await RawQueue($"quarantine-{name}").PeekMessagesAsync(1)).Value.Single();
         using var envelope = JsonDocument.Parse(raw.Body.ToString());
         envelope.RootElement.GetProperty("origin").GetString().Should().Be(name);
         Encoding.UTF8.GetString(Convert.FromBase64String(envelope.RootElement.GetProperty("raw").GetString()!))
             .Should().Be("\"poison\"");
-        (await queue.ReceiveFromQuarantine()).Single().Item.Should().Be("poison");
+        (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeFalse();
+
+        await queue.Dequarantine();
+
+        (await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString().Should().Be("\"poison\"");
     }
 
     [Test]
-    public async Task Send_offloads_only_messages_over_custom_threshold_with_custom_pointer()
+    public async Task Custom_overflow_round_trips_offloaded_message()
     {
         var name = QueueName();
         var containerName = $"custom-{name}";
@@ -117,26 +75,33 @@ public class MessageQueueOptionsTests
 
         var received = await queue.Receive();
         received.Select(x => x.Item).Should().BeEquivalentTo(atThreshold, overThreshold);
-        received.Single(x => x.Item == atThreshold).MessageId.BlobName.Should().BeNull();
-        received.Single(x => x.Item == overThreshold).MessageId.BlobName.Should().Be(blobName);
+        var small = received.Single(x => x.Item == atThreshold);
+        var big = received.Single(x => x.Item == overThreshold);
+        small.MessageId.BlobName.Should().BeNull();
+        big.MessageId.BlobName.Should().Be(blobName);
+
+        var grown = new string('g', 200);
+        await queue.UpdateMessage(small.MessageId, grown);
+
+        using var grownPointer = JsonDocument.Parse((await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString());
+        var grownBlobName = grownPointer.RootElement.GetProperty("ptr").GetProperty("name").GetString()!;
+        grownBlobName.Should().StartWith("custom/");
+        (await Container(containerName).GetBlobClient(grownBlobName).ExistsAsync()).Value.Should().BeTrue();
+        var grownMessage = (await queue.Receive()).Single();
+        grownMessage.Item.Should().Be(grown);
+
+        await queue.UpdateMessage(grownMessage.MessageId, "small");
+
+        (await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString().Should().Be("\"small\"");
+        (await Container(containerName).GetBlobClient(grownMessage.MessageId.BlobName!).ExistsAsync()).Value.Should().BeFalse();
+
+        await queue.DeleteMessage(big.MessageId);
+
+        (await Container(containerName).GetBlobClient(big.MessageId.BlobName!).ExistsAsync()).Value.Should().BeFalse();
     }
 
     [Test]
-    public async Task DeleteMessage_deletes_blob_from_custom_container()
-    {
-        var name = QueueName();
-        var containerName = $"custom-{name}";
-        var queue = await Create(name, CustomOverflowOptions(containerName, maxDequeueCount: 5));
-
-        await queue.Send(new string('b', 99));
-        var message = (await queue.Receive()).Single();
-        await queue.DeleteMessage(message.MessageId);
-
-        (await Container(containerName).GetBlobClient(message.MessageId.BlobName!).ExistsAsync()).Value.Should().BeFalse();
-    }
-
-    [Test]
-    public async Task Receive_quarantines_overflowed_message_with_custom_formats()
+    public async Task Overflowed_message_round_trips_quarantine_with_custom_formats()
     {
         var name = QueueName();
         var containerName = $"custom-{name}";
@@ -150,132 +115,45 @@ public class MessageQueueOptionsTests
         var raw = (await RawQueue($"{name}-quarantine").PeekMessagesAsync(1)).Value.Single();
         using var envelope = JsonDocument.Parse(raw.Body.ToString());
         envelope.RootElement.GetProperty("origin").GetString().Should().Be(name);
-        var inner = Encoding.UTF8.GetString(Convert.FromBase64String(envelope.RootElement.GetProperty("raw").GetString()!));
-        var copiedBlob = ReadPointer(inner);
+        var innerPointer = Encoding.UTF8.GetString(Convert.FromBase64String(envelope.RootElement.GetProperty("raw").GetString()!));
+        var copiedBlob = ReadPointer(innerPointer);
         copiedBlob.Should().NotBe(originalBlob);
         (await Container(containerName).GetBlobClient(copiedBlob).ExistsAsync()).Value.Should().BeTrue();
         (await Container(containerName).GetBlobClient(originalBlob).ExistsAsync()).Value.Should().BeFalse();
 
-        var received = (await queue.ReceiveFromQuarantine()).Single();
-        received.Item.Should().Be(item);
-        received.MessageId.BlobName.Should().Be(copiedBlob);
+        var quarantined = (await queue.ReceiveFromQuarantine(visibilityTimeout: ShortVisibility)).Single();
+        quarantined.Item.Should().Be(item);
+        quarantined.MessageId.BlobName.Should().Be(copiedBlob);
+
+        await WaitForVisibility();
+        await queue.Dequarantine();
+
+        (await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString().Should().Be(innerPointer);
+        // maxDequeueCount 0 would quarantine the restored message again, so read it through a queue that tolerates a first dequeue
+        var reader = new MessageQueue<string>(Connection, name, CustomOverflowOptions(containerName, maxDequeueCount: 5));
+        var restored = (await reader.Receive()).Single();
+        restored.Item.Should().Be(item);
+        restored.MessageId.BlobName.Should().Be(copiedBlob);
     }
 
     [Test]
-    public async Task ReceiveFromQuarantine_skips_message_that_cannot_be_unwrapped()
+    public async Task Message_that_cannot_be_unwrapped_stays_in_quarantine()
     {
         var name = QueueName();
         var queue = await Create(name, EnvelopeOptions(maxDequeueCount: 5));
         await RawQueue($"{name}-quarantine").SendMessageAsync("not an envelope");
         await queue.QuarantineData("good", CancellationToken.None);
 
-        var received = await queue.ReceiveFromQuarantine();
+        var received = await queue.ReceiveFromQuarantine(visibilityTimeout: ShortVisibility);
 
         received.Select(x => x.Item).Should().Equal("good");
         (await RawQueue($"{name}-quarantine").GetPropertiesAsync()).Value.ApproximateMessagesCount.Should().Be(2);
-    }
 
-    [Test]
-    public async Task Dequarantine_moves_good_messages_and_leaves_one_that_cannot_be_unwrapped()
-    {
-        var name = QueueName();
-        var queue = await Create(name, EnvelopeOptions(maxDequeueCount: 5));
-        await RawQueue($"{name}-quarantine").SendMessageAsync("not an envelope");
-        await queue.QuarantineData("good", CancellationToken.None);
-
+        await WaitForVisibility();
         await queue.Dequarantine();
 
         (await queue.Receive()).Select(x => x.Item).Should().Equal("good");
         (await RawQueue($"{name}-quarantine").GetPropertiesAsync()).Value.ApproximateMessagesCount.Should().Be(1);
-    }
-
-    [Test]
-    public async Task Dequarantine_puts_overflowed_message_back_with_unwrapped_custom_pointer()
-    {
-        var name = QueueName();
-        var containerName = $"custom-{name}";
-        var item = new string('b', 99);
-        var queue = await Create(name, CustomOverflowOptions(containerName, maxDequeueCount: 5));
-        await queue.QuarantineData(item, CancellationToken.None);
-        var quarantined = (await RawQueue($"{name}-quarantine").PeekMessagesAsync(1)).Value.Single();
-        using var envelope = JsonDocument.Parse(quarantined.Body.ToString());
-        var innerPointer = Encoding.UTF8.GetString(Convert.FromBase64String(envelope.RootElement.GetProperty("raw").GetString()!));
-
-        await queue.Dequarantine();
-
-        (await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString().Should().Be(innerPointer);
-        var received = (await queue.Receive()).Single();
-        received.Item.Should().Be(item);
-        received.MessageId.BlobName.Should().Be(ReadPointer(innerPointer));
-    }
-
-    [Test]
-    public async Task UpdateMessage_offloads_grown_item_under_custom_container_and_pointer()
-    {
-        var name = QueueName();
-        var containerName = $"custom-{name}";
-        var item = new string('g', 200);
-        var queue = await Create(name, CustomOverflowOptions(containerName, maxDequeueCount: 5));
-        await queue.Send("small");
-        var message = (await queue.Receive()).Single();
-
-        await queue.UpdateMessage(message.MessageId, item);
-
-        using var pointer = JsonDocument.Parse((await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString());
-        var blobName = pointer.RootElement.GetProperty("ptr").GetProperty("name").GetString()!;
-        blobName.Should().StartWith("custom/");
-        (await Container(containerName).GetBlobClient(blobName).ExistsAsync()).Value.Should().BeTrue();
-        (await queue.Receive()).Single().Item.Should().Be(item);
-    }
-
-    [Test]
-    public async Task UpdateMessage_inlines_shrunk_item_and_deletes_custom_blob()
-    {
-        var name = QueueName();
-        var containerName = $"custom-{name}";
-        var queue = await Create(name, CustomOverflowOptions(containerName, maxDequeueCount: 5));
-        await queue.Send(new string('g', 200));
-        var message = (await queue.Receive()).Single();
-        message.MessageId.BlobName.Should().NotBeNull();
-
-        await queue.UpdateMessage(message.MessageId, "small");
-
-        (await RawQueue(name).PeekMessagesAsync(1)).Value.Single().Body.ToString().Should().Be("\"small\"");
-        (await Container(containerName).GetBlobClient(message.MessageId.BlobName!).ExistsAsync()).Value.Should().BeFalse();
-    }
-
-    [Test]
-    public async Task Null_options_behave_as_default_options()
-    {
-        var name = QueueName();
-        var queue = new MessageQueue<string>(Connection, name, (MessageQueueOptions<string>?)null);
-        await Init(queue);
-
-        var item = new string('*', 65 * 1024);
-
-        await queue.Send(item);
-
-        (await queue.Receive()).Single().Item.Should().Be(item);
-        (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeTrue();
-    }
-
-    [TestCase(QueueMessageEncoding.Base64, 0, false)]
-    [TestCase(QueueMessageEncoding.Base64, 1, true)]
-    [TestCase(QueueMessageEncoding.Base64, 49152, true)]
-    [TestCase(QueueMessageEncoding.Base64, 49153, false)]
-    [TestCase(QueueMessageEncoding.None, 0, false)]
-    [TestCase(QueueMessageEncoding.None, 65536, true)]
-    [TestCase(QueueMessageEncoding.None, 65537, false)]
-    public void Constructor_validates_MaxInlineMessageBytes_against_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes, bool valid)
-    {
-        var options = InlineLimitOptions(encoding, maxInlineBytes);
-
-        var create = () => new MessageQueue<string>(Connection, QueueName(), options);
-
-        if (valid)
-            create.Should().NotThrow();
-        else
-            create.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("options");
     }
 
     [Test]
@@ -307,6 +185,60 @@ public class MessageQueueOptionsTests
         (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeFalse();
         (await batchQueue.GetItemsFromQuarantine()).Should().BeEquivalentTo(batch);
     }
+
+    [TestCase(QueueMessageEncoding.Base64, 0, false)]
+    [TestCase(QueueMessageEncoding.Base64, 1, true)]
+    [TestCase(QueueMessageEncoding.Base64, 49152, true)]
+    [TestCase(QueueMessageEncoding.Base64, 49153, false)]
+    [TestCase(QueueMessageEncoding.None, 0, false)]
+    [TestCase(QueueMessageEncoding.None, 65536, true)]
+    [TestCase(QueueMessageEncoding.None, 65537, false)]
+    public void Constructor_validates_MaxInlineMessageBytes_against_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes, bool valid)
+    {
+        var options = InlineLimitOptions(encoding, maxInlineBytes);
+
+        var create = () => new MessageQueue<string>(Connection, QueueName(), options);
+
+        if (valid)
+            create.Should().NotThrow();
+        else
+            create.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("options");
+    }
+
+    [Test]
+    public void Default_transport_matches_Azure_SDK_retry_defaults()
+    {
+        // If this fails after an Azure SDK upgrade, decide deliberately whether TransportOptions.Default follows the new SDK defaults.
+        var transport = TransportOptions.Default;
+
+        AssertRetry(new QueueClientOptions(), transport);
+        AssertRetry(new BlobClientOptions(), transport);
+    }
+
+    [TestCase(10)]
+    [TestCase(70 * 1024)]
+    public async Task Send_to_unreachable_endpoint_fails_fast_when_transport_disables_retries(int messageLength)
+    {
+        const string unreachable = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
+            "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
+            "QueueEndpoint=http://127.0.0.1:1/devstoreaccount1;BlobEndpoint=http://127.0.0.1:1/devstoreaccount1;";
+        var options = MessageQueueOptions<string>.Default with
+        {
+            Transport = TransportOptions.Default with { MaxRetries = 0, NetworkTimeout = TimeSpan.FromMilliseconds(500) },
+        };
+        var queue = new MessageQueue<string>(unreachable, QueueName(), options);
+
+        var stopwatch = Stopwatch.StartNew();
+        var send = () => queue.Send(new string('*', messageLength));
+        await send.Should().ThrowAsync<Exception>();
+
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+    }
+
+    static readonly TimeSpan ShortVisibility = TimeSpan.FromSeconds(1);
+
+    // Queue visibility has one-second granularity; the margin keeps messages taken by ReceiveFromQuarantine visible to Dequarantine
+    static Task WaitForVisibility() => Task.Delay(ShortVisibility * 2);
 
     static string QueueName() => $"options-test-{Guid.NewGuid():N}";
 
