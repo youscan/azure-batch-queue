@@ -24,9 +24,10 @@ public class BatchQueue<T>
     public BatchQueue(
         string connectionString,
         string queueName,
-        MessageQueueOptions<T[]> options,
+        MessageQueueOptions<T[]>? options,
         ILogger? logger = null)
-        : this(new MessageQueue<T[]>(connectionString, queueName, options, logger), options.Quarantine.MaxDequeueCount, logger)
+        : this(new MessageQueue<T[]>(connectionString, queueName, options, logger),
+            (options ?? MessageQueueOptions<T[]>.Default).Quarantine.MaxDequeueCount, logger)
     {
     }
 

@@ -304,6 +304,24 @@ public class MessageQueueOptionsTests
     }
 
     [Test]
+    public async Task BatchQueue_with_null_options_behaves_as_default_options()
+    {
+        var name = QueueName();
+        var batchQueue = new BatchQueue<string>(Connection, name, (MessageQueueOptions<string[]>?)null);
+        await batchQueue.Init();
+        cleanups.Add(async () =>
+        {
+            await batchQueue.Delete();
+            await Container($"overflow-{name}").DeleteIfExistsAsync();
+        });
+
+        await batchQueue.Send(["a"]);
+
+        (await batchQueue.Receive()).Select(x => x.Item).Should().Equal("a");
+        (await RawQueue($"{name}-quarantine").ExistsAsync()).Value.Should().BeTrue();
+    }
+
+    [Test]
     public async Task Legacy_constructor_maps_max_dequeue_count_onto_options()
     {
         var name = QueueName();
