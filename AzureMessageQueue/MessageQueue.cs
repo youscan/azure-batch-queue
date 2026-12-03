@@ -12,8 +12,6 @@ public class MessageQueue<T>
     ILogger logger;
     readonly MessageQueueOptions<T> options;
     const int MaxMessagesReceive = 32;
-    const int MaxInlineBytesForBase64 = 48 * 1024;
-    const int MaxInlineBytesRaw = 64 * 1024;
 
     readonly QueueClient queue;
     readonly QueueClient quarantineQueue;
@@ -23,13 +21,10 @@ public class MessageQueue<T>
         MessageQueueOptions<T>? options,
         ILogger? logger = null)
     {
-        this.options = options ?? MessageQueueOptions<T>.Default;
-        ValidateOverflowThreshold(this.options);
-        var clientOptions = this.options.Transport.Apply(new QueueClientOptions());
-        clientOptions.MessageEncoding = this.options.MessageEncoding;
-        queue = new QueueClient(connectionString, queueName, clientOptions);
-        quarantineQueue = new QueueClient(connectionString, this.options.Quarantine.QueueName(queueName), clientOptions);
-        container = new BlobContainerClient(connectionString, this.options.Overflow.ContainerName(queueName), this.options.Transport.Apply(new BlobClientOptions()));
+        this.options = (options ?? MessageQueueOptions<T>.Default).Validate();
+        queue = this.options.MainQueueClient(connectionString, queueName);
+        quarantineQueue = this.options.QuarantineQueueClient(connectionString, queueName);
+        container = this.options.OverflowContainerClient(connectionString, queueName);
 
         this.logger = logger ?? NullLogger.Instance;
     }
@@ -38,25 +33,13 @@ public class MessageQueue<T>
         int maxDequeueCount = 5,
         IMessageQueueSerializer<T>? serializer = null,
         ILogger? logger = null)
-        : this(connectionString, queueName, LegacyOptions(maxDequeueCount, serializer), logger)
-    {
-    }
-
-    static void ValidateOverflowThreshold(MessageQueueOptions<T> options)
-    {
-        var limit = options.MessageEncoding == QueueMessageEncoding.Base64 ? MaxInlineBytesForBase64 : MaxInlineBytesRaw;
-        var max = options.Overflow.MaxInlineMessageBytes;
-        if (max < 1 || max > limit)
-            throw new ArgumentOutOfRangeException(nameof(options), max,
-                $"MaxInlineMessageBytes must be between 1 and {limit} for {options.MessageEncoding} message encoding.");
-    }
-
-    static MessageQueueOptions<T> LegacyOptions(int maxDequeueCount, IMessageQueueSerializer<T>? serializer) =>
-        MessageQueueOptions<T>.Default with
+        : this(connectionString, queueName, MessageQueueOptions<T>.Default with
         {
             Serializer = serializer ?? MessageQueueOptions<T>.Default.Serializer,
             Quarantine = QuarantineOptions.Default with { MaxDequeueCount = maxDequeueCount },
-        };
+        }, logger)
+    {
+    }
 
     public string Name => queue.Name;
 

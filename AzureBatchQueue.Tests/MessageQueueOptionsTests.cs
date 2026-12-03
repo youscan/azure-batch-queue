@@ -53,6 +53,32 @@ public class MessageQueueOptionsTests
         AssertRetry(transport.Apply(new BlobClientOptions()), transport);
     }
 
+    [Test]
+    public void ToQueueClientOptions_carries_transport_and_message_encoding()
+    {
+        var options = MessageQueueOptions<string>.Default with
+        {
+            MessageEncoding = QueueMessageEncoding.None,
+            Transport = OneFixedRetry,
+        };
+
+        var clientOptions = options.ToQueueClientOptions();
+
+        clientOptions.MessageEncoding.Should().Be(QueueMessageEncoding.None);
+        AssertRetry(clientOptions, options.Transport);
+    }
+
+    [Test]
+    public void ToBlobClientOptions_carries_transport()
+    {
+        var options = MessageQueueOptions<string>.Default with
+        {
+            Transport = OneFixedRetry,
+        };
+
+        AssertRetry(options.ToBlobClientOptions(), options.Transport);
+    }
+
     [TestCase(10)]
     [TestCase(70 * 1024)]
     public async Task Send_to_unreachable_endpoint_fails_fast_when_transport_disables_retries(int messageLength)
@@ -346,11 +372,7 @@ public class MessageQueueOptionsTests
     [TestCase(QueueMessageEncoding.None, 65537)]
     public void Constructor_rejects_MaxInlineMessageBytes_outside_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes)
     {
-        var options = MessageQueueOptions<string>.Default with
-        {
-            MessageEncoding = encoding,
-            Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = maxInlineBytes },
-        };
+        var options = InlineLimitOptions(encoding, maxInlineBytes);
 
         var create = () => new MessageQueue<string>(Connection, QueueName(), options);
 
@@ -362,11 +384,7 @@ public class MessageQueueOptionsTests
     [TestCase(QueueMessageEncoding.None, 65536)]
     public void Constructor_accepts_MaxInlineMessageBytes_up_to_encoding_limit(QueueMessageEncoding encoding, int maxInlineBytes)
     {
-        var options = MessageQueueOptions<string>.Default with
-        {
-            MessageEncoding = encoding,
-            Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = maxInlineBytes },
-        };
+        var options = InlineLimitOptions(encoding, maxInlineBytes);
 
         var create = () => new MessageQueue<string>(Connection, QueueName(), options);
 
@@ -374,7 +392,7 @@ public class MessageQueueOptionsTests
     }
 
     [Test]
-    public async Task Legacy_constructor_maps_max_dequeue_count_onto_options()
+    public async Task Constructor_with_maxDequeueCount_applies_it_to_default_options()
     {
         var name = QueueName();
         var queue = new MessageQueue<string>(Connection, name, maxDequeueCount: 2);
@@ -459,6 +477,15 @@ public class MessageQueueOptionsTests
             },
             Quarantine = QuarantineOptions.Default with { MaxDequeueCount = maxDequeueCount, Format = new EnvelopeQuarantineFormat() },
         };
+
+    static MessageQueueOptions<string> InlineLimitOptions(QueueMessageEncoding encoding, int maxInlineBytes) =>
+        MessageQueueOptions<string>.Default with
+        {
+            MessageEncoding = encoding,
+            Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = maxInlineBytes },
+        };
+
+    static TransportOptions OneFixedRetry => TransportOptions.Default with { MaxRetries = 1, RetryMode = RetryMode.Fixed };
 
     static void AssertRetry(ClientOptions clientOptions, TransportOptions transport)
     {
