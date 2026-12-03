@@ -17,7 +17,7 @@ public class BatchQueue<T>
         IMessageQueueSerializer<T[]>? serializer = null,
         ILogger? logger = null)
     {
-        queue = new MessageQueue<T[]>(connectionString, queueName, serializer: serializer, logger: logger);
+        queue = new MessageQueue<T[]>(connectionString, queueName, maxDequeueCount, serializer, logger);
         this.maxDequeueCount = maxDequeueCount;
 
         this.logger = logger ?? NullLogger.Instance;
