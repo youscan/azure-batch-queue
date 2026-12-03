@@ -336,7 +336,7 @@ public class BatchQueueTests
             await BatchQueue.Init();
         }
 
-        public BatchQueue<T> BatchQueue { get; private set; }
+        public BatchQueue<T> BatchQueue { get; private set; } = null!;
         public void Dispose() => BatchQueue.ClearMessages().GetAwaiter().GetResult();
     }
 }

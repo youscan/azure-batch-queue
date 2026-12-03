@@ -256,7 +256,7 @@ internal class BatchItemsCollection<T>
 
         // Since items only transition from non-null to null (never back),
         // this enumeration is safe without locks
-        var notProcessed = items.Where(x => x != null)!;
+        var notProcessed = items.OfType<BatchItem<T>>();
 
         return failed.Concat(notProcessed).ToArray();
     }
