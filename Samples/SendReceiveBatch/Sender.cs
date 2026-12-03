@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AzureBatchQueue;
+using AzureMessageQueue;
 using Microsoft.Extensions.Logging;
 
 namespace SendReceiveBatch;

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace AzureBatchQueue;
+namespace AzureMessageQueue;
 
 public interface IMessageQueueSerializer<T>
 {

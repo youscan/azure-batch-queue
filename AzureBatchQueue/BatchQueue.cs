@@ -1,3 +1,4 @@
+using AzureMessageQueue;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -16,8 +17,23 @@ public class BatchQueue<T>
         int maxDequeueCount = 5,
         IMessageQueueSerializer<T[]>? serializer = null,
         ILogger? logger = null)
+        : this(new MessageQueue<T[]>(connectionString, queueName, maxDequeueCount, serializer, logger), maxDequeueCount, logger)
     {
-        queue = new MessageQueue<T[]>(connectionString, queueName, serializer: serializer, logger: logger);
+    }
+
+    public BatchQueue(
+        string connectionString,
+        string queueName,
+        MessageQueueOptions<T[]>? options,
+        ILogger? logger = null)
+        : this(new MessageQueue<T[]>(connectionString, queueName, options, logger),
+            (options ?? MessageQueueOptions<T[]>.Default).Quarantine.MaxDequeueCount, logger)
+    {
+    }
+
+    BatchQueue(MessageQueue<T[]> queue, int maxDequeueCount, ILogger? logger)
+    {
+        this.queue = queue;
         this.maxDequeueCount = maxDequeueCount;
 
         this.logger = logger ?? NullLogger.Instance;

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Azure Batch Queue is a .NET 8 library that optimizes Azure Queue operations by batching multiple items into single messages, reducing costs and operations. The library wraps Azure Storage Queues and provides automatic message batching, large message offloading to Blob storage, and poison message handling with quarantine queues.
+Azure Batch Queue is a .NET 9 library that optimizes Azure Queue operations by batching multiple items into single messages, reducing costs and operations. The library wraps Azure Storage Queues and provides automatic message batching, large message offloading to Blob storage, and poison message handling with quarantine queues.
 
 ## Build & Test Commands
 
@@ -42,6 +42,7 @@ make pack
 
 # Or manually:
 dotnet pack --configuration Release --include-symbols --include-source -p:SymbolPackageFormat=snupkg -p:PackageVersion=1.0.0 -o out/ AzureBatchQueue/
+dotnet pack --configuration Release --include-symbols --include-source -p:SymbolPackageFormat=snupkg -p:PackageVersion=1.0.0 -o out/ AzureMessageQueue/
 ```
 
 ## Architecture
@@ -54,11 +55,12 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 - Returns `BatchItem<T>[]` which allows individual item completion/failure
 - Handles quarantine operations and queue initialization
 
-**MessageQueue<T>** (`MessageQueue.cs`)
+**MessageQueue<T>** (`AzureMessageQueue/MessageQueue.cs`, package `AzureMessageQueue`)
 - Low-level queue abstraction over Azure Storage Queues
-- Implements message serialization with automatic blob offloading for large messages (>48KB)
-- Creates separate quarantine queues (`{queueName}-quarantine`) and blob containers (`overflow-{queueName}`)
-- Moves messages to quarantine after exceeding `maxDequeueCount` (default: 5)
+- Implements message serialization with automatic blob offloading for large messages (default threshold 48KB)
+- Creates separate quarantine queues and blob containers; by default `{queueName}-quarantine` and `overflow-{queueName}`
+- Moves messages to quarantine after exceeding `MaxDequeueCount` (default: 5)
+- Storage conventions (names, threshold, overflow pointer, quarantine envelope, encoding, serializer) come from `MessageQueueOptions<T>` (`OverflowOptions`, `QuarantineOptions`, `IOverflowFormat`, `IQuarantineFormat`); `MessageQueueOptions<T>.Default` is today's behaviour, customise with `Default with { ... }`
 
 **TimerBatch<T>** (`TimerBatch.cs`)
 - Internal component managing batch lifecycle
@@ -81,9 +83,8 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 - Visibility timeout timer ensures partial progress is saved even if process crashes
 
 **Blob Offloading**
-- Messages exceeding 48KB are automatically offloaded to blob storage
-- Only a `BlobRef` (containing blob name) is sent through queue
-- Message includes `BlobRef` metadata in payload envelope
+- Messages exceeding `OverflowOptions.MaxInlineMessageBytes` (default 48KB) are automatically offloaded to blob storage
+- Only a pointer to the blob is sent through the queue; its shape and the blob naming come from `IOverflowFormat` (default `BlobNameOverflowFormat`: `{"__MSQ_QUEUE_BLOBNAME__": "<name>"}`)
 - Blob cleanup happens on message deletion or when message shrinks below threshold
 
 **Serialization**
@@ -95,13 +96,22 @@ dotnet pack --configuration Release --include-symbols --include-source -p:Symbol
 ## Project Structure
 
 ```
-AzureBatchQueue/              # Main library (targets net8.0)
-├── BatchQueue.cs             # Primary public API
+AzureMessageQueue/            # Single-message queue package (targets net9.0), no batch types
 ├── MessageQueue.cs           # Low-level queue operations
+├── MessageQueueOptions.cs    # Options root and defaults
+├── OverflowOptions.cs        # Overflow settings and IOverflowFormat
+├── QuarantineOptions.cs      # Quarantine settings and IQuarantineFormat
+├── BlobNameOverflowFormat.cs # Default overflow pointer
+├── RawQuarantineFormat.cs    # Default quarantine format (identity)
+├── Serializer.cs             # Serialization interfaces
+├── MemoryStreamManager.cs    # RecyclableMemoryStream pool
+└── QueueLog.cs               # Logging for MessageQueue
+
+AzureBatchQueue/              # Batch library (targets net9.0), references AzureMessageQueue
+├── BatchQueue.cs             # Primary public API
 ├── BatchItem.cs              # Individual item wrapper
 ├── TimerBatch.cs             # Batch lifecycle management
-├── Serializer.cs             # Serialization interfaces
-└── MemoryStreamManager.cs    # RecyclableMemoryStream pool
+└── QueueLog.cs               # Logging for batches
 
 AzureBatchQueue.JsonNet/      # Newtonsoft.Json serialization support
 AzureBatchQueue.Tests/        # NUnit tests (requires Azurite)
@@ -123,6 +133,6 @@ Samples/                      # Example applications
 The `.github/workflows/workflow.yml` workflow:
 - Runs on push and pull requests
 - Starts Azurite service container for tests
-- Builds with .NET 8
+- Targets net9.0
 - Creates NuGet packages on version tags (format: `v1.0.0`)
 - Publishes to NuGet.org and creates GitHub releases

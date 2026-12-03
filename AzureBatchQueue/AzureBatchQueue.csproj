@@ -7,10 +7,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="Azure.Storage.Blobs" Version="12.19.0" />
-      <PackageReference Include="Azure.Storage.Queues" Version="12.16.0" />
-      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
-      <PackageReference Include="Microsoft.IO.RecyclableMemoryStream" Version="3.0.0" />
+      <ProjectReference Include="..\AzureMessageQueue\AzureMessageQueue.csproj" />
     </ItemGroup>
 
   <PropertyGroup>

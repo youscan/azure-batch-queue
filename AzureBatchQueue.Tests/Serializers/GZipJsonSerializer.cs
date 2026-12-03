@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using AzureMessageQueue;
 using Microsoft.IO;
 
 namespace AzureBatchQueue.Tests.Serializers;

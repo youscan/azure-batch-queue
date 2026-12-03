@@ -14,6 +14,11 @@ If you prefer Newtonsoft.Json serialization instead of default System.Text.Json,
 dotnet add package AzureBatchQueue.JsonNet
 ```
 
+`AzureBatchQueue` is built on the [AzureMessageQueue](https://www.nuget.org/packages/AzureMessageQueue) package, which is installed with it. If you need the single-message queue (`MessageQueue<T>`) without batching, install it on its own:
+```
+dotnet add package AzureMessageQueue
+```
+
 ## Purpose
 Processing one message involves three billed operations: write, read, and complete.
 
@@ -69,6 +74,30 @@ Message processing can fail due to various reasons, such as external service dow
 
 ![image](https://github.com/youscan/azure-batch-queue/assets/88326445/3080814d-b8a8-40c7-bb3e-100a6e429110)
 
+
+### Configuring conventions
+
+`MessageQueue<T>` stores quarantined and oversized messages by convention: `{queue}-quarantine`, `overflow-{queue}`, a 48 KB inline limit, 5 dequeues before quarantine, Base64 encoding and System.Text.Json. Each of these is an option, and `MessageQueueOptions<T>.Default` holds today's values. Customise with `with`:
+
+```csharp
+var options = MessageQueueOptions<Foo>.Default with
+{
+    Quarantine = QuarantineOptions.Default with
+    {
+        QueueName = queue => $"quarantine-{queue}",
+        MaxDequeueCount = 3,
+    },
+    Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = 49_149 },
+    Transport = TransportOptions.Default with { NetworkTimeout = TimeSpan.FromSeconds(10) },
+};
+
+var queue = new MessageQueue<Foo>(connectionString, "foo", options);
+var batchQueue = new BatchQueue<Foo>(connectionString, "foo", MessageQueueOptions<Foo[]>.Default);
+```
+
+`TransportOptions` sets network timeout and retries for the queue and blob clients; its default is the Azure SDK default. Message encoding always comes from `MessageEncoding`.
+
+To change what is stored, implement `IQuarantineFormat` (wrap the original message on its way into the quarantine queue and unwrap it on the way out) or `IOverflowFormat` (blob naming and the pointer that replaces the offloaded message).
 
 ## How to run samples and tests locally
 ### Prepare the Queue storage

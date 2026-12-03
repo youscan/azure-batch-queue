@@ -272,6 +272,43 @@ public class BatchQueueTests
             .BatchCompletedResult.Should().Be(BatchCompletedResult.TriggeredByFlush);
     }
 
+    [Test]
+    public async Task BatchQueue_passes_max_dequeue_count_to_message_queue()
+    {
+        const int maxDequeueCount = 7;
+        using var queueTest = await Queue<string>(maxDequeueCount);
+
+        var messageBatch = new[] { "orange", "banana" };
+        await queueTest.BatchQueue.Send(messageBatch);
+
+        const int receives = 6;
+        BatchItem<string>[] lastReceive = [];
+        for (var attempt = 1; attempt <= receives; attempt++)
+        {
+            lastReceive = await ReceiveEventually(queueTest.BatchQueue);
+            foreach (var item in lastReceive)
+                item.Fail();
+        }
+
+        lastReceive.Select(x => x.Item).Should().BeEquivalentTo(messageBatch);
+        (await queueTest.BatchQueue.GetItemsFromQuarantine()).Should().BeEmpty();
+    }
+
+    static async Task<BatchItem<string>[]> ReceiveEventually(BatchQueue<string> queue)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < deadline)
+        {
+            var items = await queue.Receive(visibilityTimeout: TimeSpan.FromSeconds(10));
+            if (items.Length > 0)
+                return items;
+
+            await Task.Delay(50);
+        }
+
+        return [];
+    }
+
     static async Task<BatchQueueTest<T>> Queue<T>(int maxDequeueCount = 5)
     {
         var queue = new BatchQueueTest<T>();
@@ -299,7 +336,7 @@ public class BatchQueueTests
             await BatchQueue.Init();
         }
 
-        public BatchQueue<T> BatchQueue { get; private set; }
+        public BatchQueue<T> BatchQueue { get; private set; } = null!;
         public void Dispose() => BatchQueue.ClearMessages().GetAwaiter().GetResult();
     }
 }

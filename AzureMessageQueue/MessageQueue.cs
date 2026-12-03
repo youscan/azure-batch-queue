@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -6,14 +5,12 @@ using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace AzureBatchQueue;
+namespace AzureMessageQueue;
 
 public class MessageQueue<T>
 {
-    readonly int maxDequeueCount;
     ILogger logger;
-    readonly IMessageQueueSerializer<T> serializer;
-    const int MaxMessageSize = 48 * 1024; // 48 KB
+    readonly MessageQueueOptions<T> options;
     const int MaxMessagesReceive = 32;
 
     readonly QueueClient queue;
@@ -21,17 +18,27 @@ public class MessageQueue<T>
     readonly BlobContainerClient container;
 
     public MessageQueue(string connectionString, string queueName,
+        MessageQueueOptions<T>? options,
+        ILogger? logger = null)
+    {
+        this.options = (options ?? MessageQueueOptions<T>.Default).Validate();
+        queue = this.options.MainQueueClient(connectionString, queueName);
+        quarantineQueue = this.options.QuarantineQueueClient(connectionString, queueName);
+        container = this.options.OverflowContainerClient(connectionString, queueName);
+
+        this.logger = logger ?? NullLogger.Instance;
+    }
+
+    public MessageQueue(string connectionString, string queueName,
         int maxDequeueCount = 5,
         IMessageQueueSerializer<T>? serializer = null,
         ILogger? logger = null)
+        : this(connectionString, queueName, MessageQueueOptions<T>.Default with
+        {
+            Serializer = serializer ?? MessageQueueOptions<T>.Default.Serializer,
+            Quarantine = QuarantineOptions.Default with { MaxDequeueCount = maxDequeueCount },
+        }, logger)
     {
-        this.maxDequeueCount = maxDequeueCount;
-        queue = new QueueClient(connectionString, queueName, new QueueClientOptions { MessageEncoding = QueueMessageEncoding.Base64 });
-        quarantineQueue = new QueueClient(connectionString, $"{queueName}-quarantine", new QueueClientOptions { MessageEncoding = QueueMessageEncoding.Base64 });
-        container = new BlobContainerClient(connectionString, $"overflow-{queueName}");
-
-        this.serializer = serializer ?? new JsonSerializer<T>();
-        this.logger = logger ?? NullLogger.Instance;
     }
 
     public string Name => queue.Name;
@@ -69,18 +76,18 @@ public class MessageQueue<T>
     async Task<Payload> SerializeAndOffloadIfBig(T item, string? blobName = null, CancellationToken ct = default)
     {
         using var stream = MemoryStreamManager.RecyclableMemory.GetStream("QueueMessage");
-        serializer.Serialize(stream, item);
+        options.Serializer.Serialize(stream, item);
 
         stream.Position = 0;
 
-        if (stream.Length <= MaxMessageSize)
+        if (stream.Length <= options.Overflow.MaxInlineMessageBytes)
             return Payload.FitsInMessage(stream);
 
-        var blobRef = blobName != null ? BlobRef.Get(blobName) : BlobRef.Create();
-        logger.UploadingBlob(blobRef.BlobName, queue.Name, stream.Length);
-        var uploaded = await container.GetBlobClient(blobRef.BlobName).UploadAsync(stream, overwrite: true, ct);
-        logger.BlobUploaded(blobRef.BlobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
-        return Payload.OffloadedToBlob(blobRef);
+        blobName ??= options.Overflow.Format.NewBlobName();
+        logger.UploadingBlob(blobName, queue.Name, stream.Length);
+        var uploaded = await container.GetBlobClient(blobName).UploadAsync(stream, overwrite: true, ct);
+        logger.BlobUploaded(blobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
+        return OffloadedToBlob(blobName);
     }
 
     public async Task<QueueMessage<T>[]> Receive(int maxMessages = MaxMessagesReceive, TimeSpan? visibilityTimeout = null,
@@ -91,8 +98,10 @@ public class MessageQueue<T>
         if (!r.HasValue)
             return Array.Empty<QueueMessage<T>>();
 
-        LogReceivedMessages(queue, r.Value);
-        var quarantineMessages = r.Value.Where(x => x.DequeueCount > maxDequeueCount).ToList();
+        foreach (var message in r.Value)
+            LogReceived(queue, message, message.Body);
+
+        var quarantineMessages = r.Value.Where(x => x.DequeueCount > options.Quarantine.MaxDequeueCount).ToList();
         var validMessages = r.Value.Except(quarantineMessages);
 
         var quarantine = Task.WhenAll(quarantineMessages.Select(x => QuarantineMessage(x, ct)));
@@ -110,7 +119,6 @@ public class MessageQueue<T>
         if (!r.HasValue)
             return Array.Empty<QueueMessage<T>>();
 
-        LogReceivedMessages(quarantineQueue, r.Value);
         var queueMessages = await Task.WhenAll(r.Value.Select(x => ToQueueMessage(x, ct, fromQuarantine: true)));
 
         return queueMessages.Where(x => x != null).ToArray()!;
@@ -118,36 +126,37 @@ public class MessageQueue<T>
 
     async Task QuarantineMessage(QueueMessage queueMessage, CancellationToken ct = default)
     {
-        BlobRef? blobRef = null;
+        string? blobName = null;
         try
         {
             BinaryData messageBody;
             string? quarantineBlobName = null;
 
-            if (IsBlobRef(queueMessage.Body, out blobRef) && blobRef != null)
+            if (options.Overflow.Format.TryReadPointer(queueMessage.Body, out blobName))
             {
-                var newBlobRef = await TryCopyBlobForQuarantine(blobRef, queueMessage, ct);
-                if (newBlobRef == null)
+                var newBlobName = await TryCopyBlobForQuarantine(blobName, queueMessage, ct);
+                if (newBlobName == null)
                     return;
 
-                messageBody = Payload.OffloadedToBlob(newBlobRef).Data;
-                quarantineBlobName = newBlobRef.BlobName;
+                messageBody = OffloadedToBlob(newBlobName).Data;
+                quarantineBlobName = newBlobName;
             }
             else
             {
                 messageBody = queueMessage.Body;
             }
 
-            await SendPayload(quarantineQueue, messageBody, quarantineBlobName, ct);
+            var wrapped = await WrapForQuarantine(messageBody, quarantineBlobName, ct);
+            await SendPayload(quarantineQueue, wrapped.Data, wrapped.BlobName, ct);
 
-            var messageId = new MessageId(queueMessage.MessageId, queueMessage.PopReceipt, blobRef?.BlobName);
+            var messageId = new MessageId(queueMessage.MessageId, queueMessage.PopReceipt, blobName);
             await DeleteMessage(messageId, ct);
 
             logger.MessageQuarantined(queueMessage.MessageId, queueMessage.PopReceipt, queueMessage.DequeueCount);
         }
         catch (Exception ex)
         {
-            logger.QuarantineFailed(queueMessage.MessageId, queueMessage.PopReceipt, blobRef?.BlobName, ex);
+            logger.QuarantineFailed(queueMessage.MessageId, queueMessage.PopReceipt, blobName, ex);
         }
     }
 
@@ -156,32 +165,32 @@ public class MessageQueue<T>
     // In this case, later we will insert a duplicate message to quarantine, with the same ref to blob.
     // When one message is processed, we remove the blob. The other message will have a BlobNotFound error.
     // So it's better to do some more heavy-lifting and copy blob content on quarantine.
-    async Task<BlobRef?> TryCopyBlobForQuarantine(BlobRef sourceBlobRef, QueueMessage message, CancellationToken ct)
+    async Task<string?> TryCopyBlobForQuarantine(string sourceBlobName, QueueMessage message, CancellationToken ct)
     {
-        var sourceBlobClient = container.GetBlobClient(sourceBlobRef.BlobName);
-        var newBlobRef = BlobRef.Create();
-        var destinationBlobClient = container.GetBlobClient(newBlobRef.BlobName);
+        var sourceBlobClient = container.GetBlobClient(sourceBlobName);
+        var newBlobName = options.Overflow.Format.NewBlobName();
+        var destinationBlobClient = container.GetBlobClient(newBlobName);
 
         BinaryData content;
         try
         {
             var downloaded = await sourceBlobClient.DownloadContentAsync(ct);
             content = downloaded.Value.Content;
-            logger.BlobDownloaded(sourceBlobRef.BlobName, message.MessageId, queue.Name,
+            logger.BlobDownloaded(sourceBlobName, message.MessageId, queue.Name,
                 downloaded.Value.Details.ETag.ToString(), downloaded.GetRawResponse().Headers.RequestId);
         }
         catch (RequestFailedException ex) when (ex is { Status: 404, ErrorCode: "BlobNotFound" })
         {
-            await DeleteMissingBlobMessage(message, sourceBlobRef, ex, ct);
+            await DeleteMissingBlobMessage(message, sourceBlobName, ex, ct);
             return null;
         }
-        logger.UploadingBlob(newBlobRef.BlobName, queue.Name, content.ToMemory().Length);
+        logger.UploadingBlob(newBlobName, queue.Name, content.ToMemory().Length);
         var uploaded = await destinationBlobClient.UploadAsync(content, ct);
-        logger.BlobUploaded(newBlobRef.BlobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
+        logger.BlobUploaded(newBlobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
 
-        logger.BlobCopiedForQuarantine(sourceBlobRef.BlobName, newBlobRef.BlobName, message.MessageId);
+        logger.BlobCopiedForQuarantine(sourceBlobName, newBlobName, message.MessageId);
 
-        return newBlobRef;
+        return newBlobName;
     }
 
     public async Task Dequarantine(CancellationToken ct = default)
@@ -193,12 +202,16 @@ public class MessageQueue<T>
             if (!response.HasValue || response.Value.Length == 0)
                 return;
 
-            LogReceivedMessages(quarantineQueue, response.Value);
             foreach (var msg in response.Value)
             {
-                IsBlobRef(msg.Body, out var blobRef);
-                await SendPayload(queue, msg.Body, blobRef?.BlobName, ct, TimeSpan.Zero);
-                await DeleteQueueMessage(quarantineQueue, new MessageId(msg.MessageId, msg.PopReceipt, blobRef?.BlobName), ct);
+                var body = TryUnwrap(msg);
+                if (body == null)
+                    continue;
+
+                LogReceived(quarantineQueue, msg, body);
+                options.Overflow.Format.TryReadPointer(body, out var blobName);
+                await SendPayload(queue, body, blobName, ct, TimeSpan.Zero);
+                await DeleteQueueMessage(quarantineQueue, new MessageId(msg.MessageId, msg.PopReceipt, blobName), ct);
             }
         } while (!ct.IsCancellationRequested);
     }
@@ -206,29 +219,55 @@ public class MessageQueue<T>
     public async Task QuarantineData(T item, CancellationToken ct)
     {
         var payload = await SerializeAndOffloadIfBig(item, ct: ct);
-        await SendPayload(quarantineQueue, payload.Data, payload.BlobName, ct);
+        var wrapped = await WrapForQuarantine(payload.Data, payload.BlobName, ct);
+        await SendPayload(quarantineQueue, wrapped.Data, wrapped.BlobName, ct);
+    }
+
+    async Task<Payload> WrapForQuarantine(BinaryData body, string? blobName, CancellationToken ct)
+    {
+        var wrapped = options.Quarantine.Format.Wrap(body, queue.Name);
+        if (blobName != null || options.FitsInQueueMessage(wrapped))
+            return new Payload(wrapped, blobName != null, blobName);
+
+        var newBlobName = options.Overflow.Format.NewBlobName();
+        logger.UploadingBlob(newBlobName, queue.Name, body.ToMemory().Length);
+        var uploaded = await container.GetBlobClient(newBlobName).UploadAsync(body, overwrite: true, ct);
+        logger.BlobUploaded(newBlobName, queue.Name, uploaded.Value.ETag.ToString(), uploaded.GetRawResponse().Headers.RequestId);
+
+        var pointer = OffloadedToBlob(newBlobName);
+        return pointer with { Data = options.Quarantine.Format.Wrap(pointer.Data, queue.Name) };
     }
 
     async Task<QueueMessage<T>?> ToQueueMessage(QueueMessage m, CancellationToken ct, bool fromQuarantine = false)
     {
         var payload = m.Body;
-        if (IsBlobRef(m.Body, out var blobRef))
+        if (fromQuarantine)
+        {
+            var unwrapped = TryUnwrap(m);
+            if (unwrapped == null)
+                return null;
+
+            payload = unwrapped;
+            LogReceived(quarantineQueue, m, payload);
+        }
+
+        if (options.Overflow.Format.TryReadPointer(payload, out var blobName))
         {
             try
             {
-                var blobData = await container.GetBlobClient(blobRef!.BlobName).DownloadContentAsync(ct);
+                var blobData = await container.GetBlobClient(blobName).DownloadContentAsync(ct);
                 payload = blobData.Value.Content;
-                logger.BlobDownloaded(blobRef.BlobName, m.MessageId, fromQuarantine ? quarantineQueue.Name : queue.Name,
+                logger.BlobDownloaded(blobName, m.MessageId, fromQuarantine ? quarantineQueue.Name : queue.Name,
                     blobData.Value.Details.ETag.ToString(), blobData.GetRawResponse().Headers.RequestId);
             }
             catch (RequestFailedException ex) when (!fromQuarantine && ex is { Status: 404, ErrorCode: "BlobNotFound" })
             {
-                await DeleteMissingBlobMessage(m, blobRef!, ex, ct);
+                await DeleteMissingBlobMessage(m, blobName, ex, ct);
                 return null;
             }
             catch (Exception ex)
             {
-                logger.BlobDownloadFailed(blobRef!.BlobName, m.MessageId, ex);
+                logger.BlobDownloadFailed(blobName, m.MessageId, ex);
                 throw;
             }
         }
@@ -236,7 +275,7 @@ public class MessageQueue<T>
         T? item;
         try
         {
-            item = serializer.Deserialize(payload)!;
+            item = options.Serializer.Deserialize(payload)!;
         }
         catch (Exception ex)
         {
@@ -249,16 +288,16 @@ public class MessageQueue<T>
         }
 
         var metadata = new QueueMessageMetadata(m.NextVisibleOn!.Value, m.InsertedOn!.Value, m.DequeueCount);
-        var messageId = new MessageId(m.MessageId, m.PopReceipt, blobRef?.BlobName);
+        var messageId = new MessageId(m.MessageId, m.PopReceipt, blobName);
         var msg = new QueueMessage<T>(item, messageId, metadata);
         return msg;
     }
 
-    async Task DeleteMissingBlobMessage(QueueMessage message, BlobRef blobRef, RequestFailedException error, CancellationToken ct)
+    async Task DeleteMissingBlobMessage(QueueMessage message, string blobName, RequestFailedException error, CancellationToken ct)
     {
-        await DeleteQueueMessage(queue, new MessageId(message.MessageId, message.PopReceipt, blobRef.BlobName), ct);
+        await DeleteQueueMessage(queue, new MessageId(message.MessageId, message.PopReceipt, blobName), ct);
 
-        logger.MissingBlobMessageDeleted(message.MessageId, queue.Name, blobRef.BlobName, error);
+        logger.MissingBlobMessageDeleted(message.MessageId, queue.Name, blobName, error);
     }
 
     async Task SendPayload(QueueClient target, BinaryData data, string? blobName, CancellationToken ct, TimeSpan? visibilityTimeout = null)
@@ -291,30 +330,26 @@ public class MessageQueue<T>
         logger.BlobDeleted(id.BlobName!, id.Id, queue.Name, deleted.Value, deleted.GetRawResponse()?.Headers.RequestId);
     }
 
-    void LogReceivedMessages(QueueClient source, QueueMessage[] messages)
+    BinaryData? TryUnwrap(QueueMessage message)
+    {
+        try
+        {
+            return options.Quarantine.Format.Unwrap(message.Body);
+        }
+        catch (Exception ex)
+        {
+            logger.QuarantineUnwrapFailed(message.MessageId, quarantineQueue.Name, ex);
+            return null;
+        }
+    }
+
+    void LogReceived(QueueClient source, QueueMessage message, BinaryData body)
     {
         if (!logger.IsEnabled(LogLevel.Debug))
             return;
 
-        foreach (var message in messages)
-        {
-            IsBlobRef(message.Body, out var blobRef);
-            logger.MessageReceived(message.MessageId, source.Name, blobRef?.BlobName, message.DequeueCount);
-        }
-    }
-
-    static bool IsBlobRef(BinaryData data, out BlobRef? o)
-    {
-        try
-        {
-            o = data.ToObjectFromJson<BlobRef>();
-            return o.BlobName != null;
-        }
-        catch
-        {
-            o = null;
-            return false;
-        }
+        options.Overflow.Format.TryReadPointer(body, out var blobName);
+        logger.MessageReceived(message.MessageId, source.Name, blobName, message.DequeueCount);
     }
 
     public async Task Init() => await Task.WhenAll(queue.CreateIfNotExistsAsync(), quarantineQueue.CreateIfNotExistsAsync(), container.CreateIfNotExistsAsync());
@@ -339,20 +374,13 @@ public class MessageQueue<T>
         return this;
     }
 
-    record BlobRef([property: JsonPropertyName("__MSQ_QUEUE_BLOBNAME__")] string BlobName)
-    {
-        public static BlobRef Get(string blobName) => new(blobName);
-        public static BlobRef Create() => new(FileName());
-        static string FileName() => $"{DateTime.UtcNow:yyyy-MM-dd}/{DateTime.UtcNow:s}{Guid.NewGuid():N}.json.gzip";
-    }
+    Payload OffloadedToBlob(string blobName) =>
+        new(options.Overflow.Format.Pointer(container.Name, blobName), true, blobName);
 
     record Payload(BinaryData Data, bool Offloaded, string? BlobName = null)
     {
         public static Payload FitsInMessage(MemoryStream stream) =>
             new(BinaryData.FromStream(stream), false);
-
-        public static Payload OffloadedToBlob(BlobRef blobRef) =>
-            new(BinaryData.FromObjectAsJson(blobRef), true, blobRef.BlobName);
     }
 }
 
