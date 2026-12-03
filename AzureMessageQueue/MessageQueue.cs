@@ -22,10 +22,11 @@ public class MessageQueue<T>
         ILogger? logger = null)
     {
         this.options = options ?? MessageQueueOptions<T>.Default;
-        var clientOptions = new QueueClientOptions { MessageEncoding = this.options.MessageEncoding };
+        var clientOptions = this.options.Transport.Apply(new QueueClientOptions());
+        clientOptions.MessageEncoding = this.options.MessageEncoding;
         queue = new QueueClient(connectionString, queueName, clientOptions);
         quarantineQueue = new QueueClient(connectionString, this.options.Quarantine.QueueName(queueName), clientOptions);
-        container = new BlobContainerClient(connectionString, this.options.Overflow.ContainerName(queueName));
+        container = new BlobContainerClient(connectionString, this.options.Overflow.ContainerName(queueName), this.options.Transport.Apply(new BlobClientOptions()));
 
         this.logger = logger ?? NullLogger.Instance;
     }

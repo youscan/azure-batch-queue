@@ -88,11 +88,14 @@ var options = MessageQueueOptions<Foo>.Default with
         MaxDequeueCount = 3,
     },
     Overflow = OverflowOptions.Default with { MaxInlineMessageBytes = 49_149 },
+    Transport = TransportOptions.Default with { NetworkTimeout = TimeSpan.FromSeconds(10) },
 };
 
 var queue = new MessageQueue<Foo>(connectionString, "foo", options);
 var batchQueue = new BatchQueue<Foo>(connectionString, "foo", MessageQueueOptions<Foo[]>.Default);
 ```
+
+`TransportOptions` sets network timeout and retries for the queue and blob clients; its default is the Azure SDK default. Message encoding always comes from `MessageEncoding`.
 
 To change what is stored, implement `IQuarantineFormat` (wrap the original message on its way into the quarantine queue and unwrap it on the way out) or `IOverflowFormat` (blob naming and the pointer that replaces the offloaded message).
 

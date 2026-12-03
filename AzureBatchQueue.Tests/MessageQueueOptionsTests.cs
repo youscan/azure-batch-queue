@@ -27,6 +27,35 @@ public class MessageQueueOptionsTests
     }
 
     [Test]
+    public void Default_transport_matches_Azure_SDK_retry_defaults()
+    {
+        var sdk = new QueueClientOptions().Retry;
+        var transport = TransportOptions.Default;
+
+        transport.NetworkTimeout.Should().Be(sdk.NetworkTimeout);
+        transport.MaxRetries.Should().Be(sdk.MaxRetries);
+        transport.RetryDelay.Should().Be(sdk.Delay);
+        transport.MaxRetryDelay.Should().Be(sdk.MaxDelay);
+        transport.RetryMode.Should().Be(sdk.Mode);
+    }
+
+    [Test]
+    public async Task Custom_transport_keeps_queue_working()
+    {
+        var name = QueueName();
+        var options = MessageQueueOptions<string>.Default with
+        {
+            Transport = TransportOptions.Default with { NetworkTimeout = TimeSpan.FromSeconds(5), MaxRetries = 1 },
+        };
+        var queue = await Create(name, options);
+
+        await queue.Send("hello");
+        var received = await queue.Receive();
+
+        received.Select(x => x.Item).Should().Equal("hello");
+    }
+
+    [Test]
     public async Task Default_options_use_quarantine_and_overflow_names_and_blob_name_pointer()
     {
         var name = QueueName();
