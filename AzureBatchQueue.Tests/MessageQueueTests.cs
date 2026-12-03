@@ -424,6 +424,51 @@ public class MessageQueueTests
             Is.EqualTo(LogLevel.Warning).After(3000, 10));
     }
 
+    const int InlineThreshold = 48 * 1024;
+
+    [Test]
+    public async Task Message_of_exactly_48KB_stays_inline()
+    {
+        using var queueTest = await Queue(serializer: new RawBytesSerializer());
+        var payload = Enumerable.Repeat((byte)'a', InlineThreshold).ToArray();
+
+        await queueTest.Queue.Send(payload);
+
+        var raw = (await queueTest.RawQueue.PeekMessagesAsync(1)).Value.Single();
+        raw.Body.ToArray().Should().Equal(payload);
+        var blobCount = 0;
+        await foreach (var _ in queueTest.Blobs.GetBlobsAsync())
+            blobCount++;
+        blobCount.Should().Be(0);
+        var received = (await queueTest.Queue.Receive()).Single();
+        received.Item.Should().Equal(payload);
+        received.MessageId.BlobName.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Message_of_48KB_plus_one_byte_is_offloaded_to_blob()
+    {
+        using var queueTest = await Queue(serializer: new RawBytesSerializer());
+        var payload = Enumerable.Repeat((byte)'a', InlineThreshold + 1).ToArray();
+
+        await queueTest.Queue.Send(payload);
+
+        var raw = (await queueTest.RawQueue.PeekMessagesAsync(1)).Value.Single();
+        using var envelope = JsonDocument.Parse(raw.Body.ToString());
+        var blobName = envelope.RootElement.GetProperty("__MSQ_QUEUE_BLOBNAME__").GetString()!;
+        var blob = await queueTest.Blobs.GetBlobClient(blobName).DownloadContentAsync();
+        blob.Value.Content.ToArray().Should().Equal(payload);
+        var received = (await queueTest.Queue.Receive()).Single();
+        received.Item.Should().Equal(payload);
+        received.MessageId.BlobName.Should().Be(blobName);
+    }
+
+    sealed class RawBytesSerializer : IMessageQueueSerializer<byte[]>
+    {
+        public void Serialize(Stream stream, byte[] item) => stream.Write(item);
+        public byte[] Deserialize(ReadOnlySpan<byte> bytes) => bytes.ToArray();
+    }
+
     sealed record LogEntry(string Name, LogLevel Level, Dictionary<string, object?> Fields, Exception? Exception);
 
     sealed class RecordingLogger(LogLevel minimumLevel = LogLevel.Debug) : ILogger
