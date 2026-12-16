@@ -104,6 +104,39 @@ public class MessageQueueTests
         message.MessageId.BlobName.Should().BeNull();
     }
 
+    [TestCase(1024)]
+    [TestCase(65 * 1024)]
+    public async Task When_extending_visibility_repeatedly_the_message_can_still_be_deleted(int size)
+    {
+        using var queueTest = await Queue<string>();
+        await queueTest.Queue.Send(new string('*', size));
+        var message = (await queueTest.Queue.Receive()).Single();
+
+        var id = await queueTest.Queue.UpdateMessage(message.MessageId, null, TimeSpan.FromMinutes(1));
+        id = await queueTest.Queue.UpdateMessage(id, null, TimeSpan.FromMinutes(1));
+        await queueTest.Queue.DeleteMessage(id);
+
+        (await queueTest.MessageCount()).Should().Be(0);
+        (await queueTest.BlobCount()).Should().Be(0);
+    }
+
+    [TestCase(1024, 1024)]
+    [TestCase(65 * 1024, 65 * 1024)]
+    [TestCase(65 * 1024, 1024)]
+    [TestCase(1024, 65 * 1024)]
+    public async Task When_updating_message_content_the_returned_id_deletes_it(int size, int updatedSize)
+    {
+        using var queueTest = await Queue<string>();
+        await queueTest.Queue.Send(new string('*', size));
+        var message = (await queueTest.Queue.Receive()).Single();
+
+        var id = await queueTest.Queue.UpdateMessage(message.MessageId, new string('+', updatedSize), TimeSpan.FromMinutes(1));
+        await queueTest.Queue.DeleteMessage(id);
+
+        (await queueTest.MessageCount()).Should().Be(0);
+        (await queueTest.BlobCount()).Should().Be(0);
+    }
+
     record SimilarToInternalBlobReference(string BlobName, string Body);
     [Test]
     public async Task When_sending_message_similar_to_internal_blob_reference()
@@ -518,6 +551,14 @@ public class MessageQueueTests
             var message = (await queue.PeekMessagesAsync(1)).Value.Single();
             using var envelope = JsonDocument.Parse(message.Body.ToString());
             await Blobs.DeleteBlobAsync(envelope.RootElement.GetProperty("__MSQ_QUEUE_BLOBNAME__").GetString()!);
+        }
+
+        public async Task<int> BlobCount()
+        {
+            var count = 0;
+            await foreach (var _ in Blobs.GetBlobsAsync())
+                count++;
+            return count;
         }
 
         public async Task<int> MessageCount(bool fromQuarantine = false)
