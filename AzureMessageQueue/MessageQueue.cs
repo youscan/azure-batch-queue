@@ -56,21 +56,22 @@ public class MessageQueue<T>
             await DeleteBlob(id, ct);
     }
 
-    public async Task UpdateMessage(MessageId id, T? item, TimeSpan visibilityTimeout = default, CancellationToken ct = default)
+    public async Task<MessageId> UpdateMessage(MessageId id, T? item, TimeSpan visibilityTimeout = default, CancellationToken ct = default)
     {
         logger.UpdatingMessage(id.Id, queue.Name, id.BlobName);
         if (item == null)
         {
-            await queue.UpdateMessageAsync(id.Id, id.PopReceipt, (BinaryData?)null, visibilityTimeout, ct);
+            var receipt = await queue.UpdateMessageAsync(id.Id, id.PopReceipt, (BinaryData?)null, visibilityTimeout, ct);
             logger.MessageUpdated(id.Id, queue.Name, id.BlobName, id.BlobName);
-            return;
+            return id with { PopReceipt = receipt.Value.PopReceipt };
         }
 
         var payload = await SerializeAndOffloadIfBig(item, id.BlobName, ct);
-        await queue.UpdateMessageAsync(id.Id, id.PopReceipt, payload.Data, visibilityTimeout, ct);
+        var updated = await queue.UpdateMessageAsync(id.Id, id.PopReceipt, payload.Data, visibilityTimeout, ct);
         logger.MessageUpdated(id.Id, queue.Name, payload.BlobName, id.BlobName);
         if (!payload.Offloaded && id.BlobName != null)
             await DeleteBlob(id, ct);
+        return new MessageId(id.Id, updated.Value.PopReceipt, payload.BlobName);
     }
 
     async Task<Payload> SerializeAndOffloadIfBig(T item, string? blobName = null, CancellationToken ct = default)
